@@ -1,7 +1,6 @@
 """
-图片旋转工具 - 多选/拖入图片，原地输出，可选 90°/180°/270°
-双击打开 → 选角度 → 多选图片 → 处理 → 可继续
-拖图片到 exe 图标上 → 自动用 90° 处理 → 自动退出
+图片旋转工具 - 批量拖入图片，左旋转90°，原地输出
+双击打开可浏览选择文件，拖图片到exe上可直接批量处理
 """
 import sys
 import os
@@ -17,11 +16,9 @@ except ImportError:
 
 SUPPORTED_EXTS = {'.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tiff', '.tif', '.webp', '.ico'}
 EXIF_ORIENTATION_TAG = 0x0112
-ANGLES = [90, 180, 270]
 
 
-def rotate_image(image_path, angle):
-    """旋转图片，保留 EXIF"""
+def rotate_image(image_path, angle=90):
     img = Image.open(image_path)
     exif_data = img.info.get('exif') if 'exif' in (img.info or {}) else None
     icc = img.info.get('icc_profile')
@@ -48,14 +45,14 @@ def rotate_image(image_path, angle):
     return True
 
 
-def process_images(files, angle):
+def process_images(files):
     ok = 0
     failed = []
     total = len(files)
     for i, f in enumerate(files):
         print(f"  [{i+1}/{total}] {os.path.basename(f)}", end=" ... ", flush=True)
         try:
-            rotate_image(f, angle)
+            rotate_image(f)
             print("OK")
             ok += 1
         except Exception as e:
@@ -105,125 +102,59 @@ def file_dialog():
     return [os.path.join(parts[0], f) for f in parts[1:]]
 
 
-def choose_angle():
-    """交互式选择旋转角度"""
-    print("  旋转角度（逆时针）:")
-    print("    [1] 90°     [2] 180°     [3] 270°")
-    while True:
-        try:
-            c = input("  输入 1/2/3 (默认 1, 输入 q 退出): ").strip().lower()
-            if c == 'q':
-                return None
-            if c == '':
-                return 90
-            v = int(c)
-            if 1 <= v <= 3:
-                return ANGLES[v - 1]
-            print("  无效，请输入 1/2/3")
-        except (ValueError, EOFError):
-            print("  无效，请输入 1/2/3")
-
-
-def parse_args(args):
-    """从命令行提取图片和角度参数"""
-    files = []
-    angle = None
-    for a in args:
-        if a.startswith('--angle='):
-            try:
-                v = int(a.split('=', 1)[1])
-                if v in ANGLES:
-                    angle = v
-            except ValueError:
-                pass
-        elif Path(a).suffix.lower() in SUPPORTED_EXTS:
-            files.append(a)
-    for i, a in enumerate(args):
-        if a == '--angle' and i + 1 < len(args):
-            try:
-                v = int(args[i + 1])
-                if v in ANGLES:
-                    angle = v
-            except ValueError:
-                pass
-    return files, angle
-
-
-def run_one_round():
-    """执行一轮处理，返回 True 继续，False 退出"""
-    angle = choose_angle()
-    if angle is None:
-        print("已退出。")
-        return False
-
-    print("\n正在打开文件选择对话框 (可多选 Ctrl+A)...")
-    files = file_dialog()
+def main():
+    files = [f for f in sys.argv[1:] if Path(f).suffix.lower() in SUPPORTED_EXTS]
 
     if not files:
-        print("未选择任何文件。")
-        resp = ctypes.windll.user32.MessageBoxW(0, "未选择文件，是否继续？", "提示", 0x04 | 0x20)
-        return resp == 6
+        # 双击打开 → 弹出文件选择对话框
+        print("=" * 50)
+        print("  图片左旋转90度工具")
+        print("=" * 50)
+        print()
+        print("正在打开文件选择对话框...")
+        files = file_dialog()
 
-    valid = [f for f in files if os.path.isfile(f)]
+        if not files:
+            print("\n未选择任何文件。")
+            print("提示: 也可以将图片文件直接拖到这个exe上")
+            print("\n按回车键退出...")
+            try:
+                input()
+            except:
+                pass
+            return
+
+    valid = [f for f in files if os.path.isfile(f) and Path(f).suffix.lower() in SUPPORTED_EXTS]
     if not valid:
-        print("没有有效的图片文件")
-        ctypes.windll.user32.MessageBoxW(0, "无有效图片\n支持: JPG PNG BMP GIF TIFF WebP", "提示", 0x40)
-        return True
+        print("没有支持的图片文件")
+        ctypes.windll.user32.MessageBoxW(0, "没有支持的图片文件\n支持: JPG PNG BMP GIF TIFF WebP", "提示", 0x40)
+        return
 
-    print(f"\n共 {len(valid)} 张, 旋转 {angle}°")
+    print(f"\n共 {len(valid)} 张图片待处理")
     print("-" * 50)
 
     resp = ctypes.windll.user32.MessageBoxW(
         0,
-        f"旋转 {angle}° 处理以下图片:\n\n" +
+        f"将左旋转 90° 处理以下图片:\n\n" +
         "\n".join([os.path.basename(f) for f in valid[:10]]) +
         ("..." if len(valid) > 10 else "") +
         f"\n\n共 {len(valid)} 张，直接覆盖原文件！\n\n确定继续？",
         "确认操作", 0x01 | 0x30
     )
     if resp != 1:
-        print("已取消。\n")
-        return True
+        print("用户取消")
+        return
 
-    ok, failed = process_images(valid, angle)
+    ok, failed = process_images(valid)
 
     print("-" * 50)
     msg = f"完成! 成功: {ok} 张, 失败: {len(failed)} 张"
     print(msg)
     if failed:
-        msg += "\n\n失败:\n" + "\n".join([f"{n}: {e}" for n, e in failed])
+        msg += "\n\n失败列表:\n" + "\n".join([f"{n}: {e}" for n, e in failed])
 
-    msg += "\n\n是否继续处理其他图片？"
-    resp = ctypes.windll.user32.MessageBoxW(0, msg, "处理完成", 0x04 | 0x40)
-    print()
-    return resp == 6
-
-
-def main():
-    files, angle = parse_args(sys.argv[1:])
-
-    if files:
-        # 拖图片到 exe 图标上 → 自动 90° 处理并退出
-        valid = [f for f in files if os.path.isfile(f)]
-        if valid:
-            if angle is None:
-                angle = 90
-            print(f"从拖入获取 {len(valid)} 张图片, 使用 {angle}° 旋转")
-            print("-" * 50)
-            ok, failed = process_images(valid, angle)
-            print(f"\n完成! 成功: {ok}, 失败: {len(failed)}")
-        return
-
-    print("=" * 50)
-    print("  图片旋转工具  (90° / 180° / 270°)")
-    print("=" * 50)
-    print()
-
-    while True:
-        if not run_one_round():
-            break
-
-    print("\n感谢使用，按回车键退出...")
+    ctypes.windll.user32.MessageBoxW(0, msg, "处理完成", 0x40)
+    print("\n按回车键退出...")
     try:
         input()
     except:
