@@ -1,18 +1,26 @@
 """
-图片旋转工具 - 批量拖入图片，左旋转90°，原地输出
-双击打开可浏览选择文件，拖图片到exe上可直接批量处理
+图片左旋转90°工具 - 支持批量拖入图片，原地输出 (tkinter 版本)
+已知问题: tkinter DLL 在 Wine 交叉编译后可能不兼容，推荐用 python 分支
 """
 import sys
 import os
-import ctypes
-from ctypes import wintypes
+import threading
+import traceback
 from pathlib import Path
 
 try:
     from PIL import Image
+    HAS_PIL = True
 except ImportError:
-    ctypes.windll.user32.MessageBoxW(0, "缺少 Pillow 库", "错误", 0x10)
-    sys.exit(1)
+    HAS_PIL = False
+
+HAS_TK = False
+try:
+    import tkinter as tk
+    from tkinter import ttk, messagebox, filedialog
+    HAS_TK = True
+except ImportError:
+    pass
 
 SUPPORTED_EXTS = {'.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tiff', '.tif', '.webp', '.ico'}
 EXIF_ORIENTATION_TAG = 0x0112
@@ -45,120 +53,151 @@ def rotate_image(image_path, angle=90):
     return True
 
 
-def process_images(files):
+def process_images(files, status_cb=None, progress_cb=None):
     ok = 0
     failed = []
     total = len(files)
     for i, f in enumerate(files):
-        print(f"  [{i+1}/{total}] {os.path.basename(f)}", end=" ... ", flush=True)
         try:
+            if status_cb:
+                status_cb(f"({i+1}/{total}) {os.path.basename(f)}")
             rotate_image(f)
-            print("OK")
             ok += 1
         except Exception as e:
-            print(f"失败: {e}")
             failed.append((os.path.basename(f), str(e)))
+            if status_cb:
+                status_cb(f"失败: {os.path.basename(f)} - {e}")
+        if progress_cb:
+            progress_cb((i + 1) / total)
     return ok, failed
 
 
-def file_dialog():
-    """Windows 原生多文件选择对话框"""
-    buf_size = 32768
-    buf = ctypes.create_unicode_buffer(buf_size)
-    fs = "图片文件\0*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tiff;*.tif;*.webp\0所有文件\0*.*\0"
-    fb = ctypes.create_unicode_buffer(fs)
+class RotatorApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("图片旋转工具")
+        self.root.geometry("520x400")
+        self.root.resizable(True, True)
+        self.files = []
+        self._build_ui()
 
-    class OFN(ctypes.Structure):
-        _fields_ = [
-            ("lStructSize", wintypes.DWORD), ("hwndOwner", wintypes.HWND),
-            ("hInstance", wintypes.HINSTANCE), ("lpstrFilter", wintypes.LPCWSTR),
-            ("lpstrCustomFilter", wintypes.LPWSTR), ("nMaxCustFilter", wintypes.DWORD),
-            ("nFilterIndex", wintypes.DWORD), ("lpstrFile", wintypes.LPWSTR),
-            ("nMaxFile", wintypes.DWORD), ("lpstrFileTitle", wintypes.LPWSTR),
-            ("nMaxFileTitle", wintypes.DWORD), ("lpstrInitialDir", wintypes.LPCWSTR),
-            ("lpstrTitle", wintypes.LPCWSTR), ("Flags", wintypes.DWORD),
-            ("nFileOffset", wintypes.WORD), ("nFileExtension", wintypes.WORD),
-            ("lpstrDefExt", wintypes.LPCWSTR), ("lCustData", wintypes.LPARAM),
-            ("lpfnHook", ctypes.c_void_p), ("lpTemplateName", wintypes.LPCWSTR),
-        ]
+        if len(sys.argv) > 1:
+            files = [f for f in sys.argv[1:] if Path(f).suffix.lower() in SUPPORTED_EXTS]
+            if files:
+                self.files = files
+                self._update_list()
+                self._do_process()
 
-    ofn = OFN()
-    ofn.lStructSize = ctypes.sizeof(OFN)
-    ofn.lpstrFilter = ctypes.cast(fb, wintypes.LPCWSTR)
-    ofn.lpstrFile = ctypes.cast(buf, wintypes.LPWSTR)
-    ofn.nMaxFile = buf_size
-    ofn.lpstrTitle = "选择要旋转的图片 (可多选 Ctrl+A)"
-    ofn.Flags = 0x200 | 0x80000 | 0x1000
+    def _build_ui(self):
+        ttk.Label(self.root, text="图片左旋转90°工具",
+                  font=("", 16, "bold")).pack(pady=(20, 5))
+        ttk.Label(self.root, text="点击选择文件，或拖图片到本程序图标",
+                  font=("", 9)).pack(pady=(0, 15))
 
-    if not ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(ofn)):
-        return []
-    raw_bytes = ctypes.string_at(ctypes.byref(buf), buf_size * 2)
-    raw_str = raw_bytes.decode('utf-16-le')
-    parts = [p for p in raw_str.split('\0') if p]
-    if not parts:
-        return []
-    if len(parts) == 1:
-        return [parts[0]]
-    return [os.path.join(parts[0], f) for f in parts[1:]]
+        frame = ttk.Frame(self.root)
+        frame.pack(fill="both", expand=True, padx=20, pady=(0, 5))
+        scrollbar = ttk.Scrollbar(frame)
+        scrollbar.pack(side="right", fill="y")
+        self.listbox = tk.Listbox(frame, yscrollcommand=scrollbar.set,
+                                  font=("", 9), height=8)
+        self.listbox.pack(fill="both", expand=True)
+        scrollbar.config(command=self.listbox.yview)
+
+        self.progress = ttk.Progressbar(self.root, mode='determinate')
+        self.progress.pack(fill="x", padx=20, pady=(0, 5))
+
+        self.status_label = ttk.Label(self.root, text="就绪", font=("", 9))
+        self.status_label.pack(pady=(0, 8))
+
+        btn = ttk.Frame(self.root)
+        btn.pack(fill="x", padx=20, pady=(0, 15))
+        self.btn_select = ttk.Button(btn, text="选择文件", command=self._select)
+        self.btn_select.pack(side="left", padx=(0, 10))
+        self.btn_clear = ttk.Button(btn, text="清空", command=self._clear)
+        self.btn_clear.pack(side="left", padx=(0, 10))
+        self.btn_go = ttk.Button(btn, text="开始旋转", command=self._do_process)
+        self.btn_go.pack(side="left")
+        ttk.Label(btn, text="覆盖原文件，请先备份",
+                  font=("", 8), foreground="#999").pack(side="right")
+
+    def _select(self):
+        files = filedialog.askopenfilenames(
+            title="选择图片",
+            filetypes=[("图片", "*.jpg *.jpeg *.png *.bmp *.gif *.tiff *.tif *.webp"), ("全部", "*.*")]
+        )
+        if files:
+            valid = [f for f in files if Path(f).suffix.lower() in SUPPORTED_EXTS]
+            self.files.extend(valid)
+            self.files = list(dict.fromkeys(self.files))
+            self._update_list()
+
+    def _update_list(self):
+        self.listbox.delete(0, "end")
+        for f in self.files:
+            self.listbox.insert("end", os.path.basename(f))
+
+    def _clear(self):
+        self.files = []
+        self.listbox.delete(0, "end")
+        self.progress['value'] = 0
+        self.status_label.config(text="就绪")
+
+    def _do_process(self):
+        if not self.files:
+            messagebox.showwarning("提示", "请先选择图片文件")
+            return
+        ok = messagebox.askokcancel("确认", f"将左旋转 {len(self.files)} 张图片\n直接覆盖原文件！\n\n确定继续？")
+        if not ok:
+            return
+        self._set_ui(False)
+        self.progress['value'] = 0
+        self.status_label.config(text="处理中...")
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        files = self.files.copy()
+        def s(msg): self.root.after(0, lambda: self.status_label.config(text=msg))
+        def p(v): self.root.after(0, lambda: self.progress.configure(value=v*100))
+        ok, ng = process_images(files, s, p)
+        self.root.after(0, lambda: self._done(ok, ng))
+
+    def _done(self, ok, ng):
+        self._set_ui(True)
+        self.progress['value'] = 100
+        msg = f"完成! 成功:{ok} 失败:{ng}"
+        self.status_label.config(text=msg)
+        messagebox.showinfo("结果", msg)
+
+    def _set_ui(self, enabled):
+        s = "normal" if enabled else "disabled"
+        self.btn_select.config(state=s)
+        self.btn_clear.config(state=s)
+        self.btn_go.config(state=s)
 
 
 def main():
-    files = [f for f in sys.argv[1:] if Path(f).suffix.lower() in SUPPORTED_EXTS]
+    if not HAS_PIL:
+        if HAS_TK:
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showerror("错误", "缺少 Pillow 库")
+        sys.exit(1)
 
-    if not files:
-        # 双击打开 → 弹出文件选择对话框
-        print("=" * 50)
-        print("  图片左旋转90度工具")
-        print("=" * 50)
-        print()
-        print("正在打开文件选择对话框...")
-        files = file_dialog()
-
+    if not HAS_TK:
+        files = [f for f in sys.argv[1:] if Path(f).suffix.lower() in SUPPORTED_EXTS]
         if not files:
-            print("\n未选择任何文件。")
-            print("提示: 也可以将图片文件直接拖到这个exe上")
-            print("\n按回车键退出...")
-            try:
-                input()
-            except:
-                pass
+            print("请将图片文件拖放到此程序上")
+            input("按回车退出...")
             return
-
-    valid = [f for f in files if os.path.isfile(f) and Path(f).suffix.lower() in SUPPORTED_EXTS]
-    if not valid:
-        print("没有支持的图片文件")
-        ctypes.windll.user32.MessageBoxW(0, "没有支持的图片文件\n支持: JPG PNG BMP GIF TIFF WebP", "提示", 0x40)
+        print(f"处理 {len(files)} 张图片...")
+        ok, ng = process_images(files, lambda m: print(m))
+        print(f"完成! 成功:{ok} 失败:{ng}")
+        input("按回车退出...")
         return
 
-    print(f"\n共 {len(valid)} 张图片待处理")
-    print("-" * 50)
-
-    resp = ctypes.windll.user32.MessageBoxW(
-        0,
-        f"将左旋转 90° 处理以下图片:\n\n" +
-        "\n".join([os.path.basename(f) for f in valid[:10]]) +
-        ("..." if len(valid) > 10 else "") +
-        f"\n\n共 {len(valid)} 张，直接覆盖原文件！\n\n确定继续？",
-        "确认操作", 0x01 | 0x30
-    )
-    if resp != 1:
-        print("用户取消")
-        return
-
-    ok, failed = process_images(valid)
-
-    print("-" * 50)
-    msg = f"完成! 成功: {ok} 张, 失败: {len(failed)} 张"
-    print(msg)
-    if failed:
-        msg += "\n\n失败列表:\n" + "\n".join([f"{n}: {e}" for n, e in failed])
-
-    ctypes.windll.user32.MessageBoxW(0, msg, "处理完成", 0x40)
-    print("\n按回车键退出...")
-    try:
-        input()
-    except:
-        pass
+    root = tk.Tk()
+    RotatorApp(root)
+    root.mainloop()
 
 
 if __name__ == "__main__":

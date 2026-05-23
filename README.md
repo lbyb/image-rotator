@@ -1,6 +1,6 @@
-# Image Rotator (Python - Raw)
+# Image Rotator (Python - tkinter)
 
-图片左旋转90度工具。初版 ctypes 实现，无 tkinter 依赖。
+图片左旋转90°工具。**初版 tkinter GUI 实现，已知 Wine 交叉编译后 tkinter DLL 不兼容。**
 
 ## 用法
 
@@ -9,11 +9,11 @@ pip install Pillow
 python image_rotator.py
 ```
 
-- 双击运行 → 弹出多选对话框 → 确认 → 左旋转90°
-- 拖图片到 exe 上 → 自动处理
+## 已知问题
+- 此版本使用 tkinter，Wine 环境下交叉编译的 exe 在 Windows 上可能报 "Failed to execute script"
+- 推荐使用 `python` 分支（纯 ctypes 实现）
 
 ## 特性
-- Windows 原生多选文件对话框
-- 固定 90° 左旋转
-- 单次处理（无循环/角度选择）
-- 保留 EXIF / ICC profile
+- tkinter GUI 窗口
+- 文件选择 / 拖入
+- 90° 左旋转
