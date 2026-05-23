@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 
-const FONT_DATA: &[u8] = include_bytes!("../font.ttf");
 const SUPPORTED_EXTS: &[&str] = &["jpg", "jpeg", "png", "bmp", "gif", "tiff", "tif", "webp", "ico"];
 
 // ========== Image processing ==========
@@ -258,13 +257,17 @@ impl eframe::App for RotatorApp {
 fn cli_mode(files: Vec<PathBuf>) {
     let valid: Vec<PathBuf> = files.into_iter().filter(|f| f.is_file()).collect();
     if valid.is_empty() {
+        rfd::MessageDialog::new()
+            .set_title("提示")
+            .set_description("没有有效的图片文件")
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
         return;
     }
 
-    // 拖入 → 左旋转90° (rotate270 = clockwise 270 = counter-clockwise 90)
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        process_images(&valid, 270, tx);
+        process_images(&valid, 90, tx);
     });
 
     let mut ok = 0u32;
@@ -281,7 +284,13 @@ fn cli_mode(files: Vec<PathBuf>) {
         }
     }
 
-    println!("\n完成! 成功: {} 张, 失败: {} 张", ok, fail);
+    let msg = format!("完成! 成功: {} 张, 失败: {} 张", ok, fail);
+    println!("\n{}", msg);
+    rfd::MessageDialog::new()
+        .set_title("处理完成")
+        .set_description(&msg)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
 }
 
 // ========== Parse CLI args ==========
@@ -319,26 +328,6 @@ fn main() -> Result<(), eframe::Error> {
                 .with_min_inner_size([400.0, 300.0]),
             ..Default::default()
         },
-        Box::new(|cc| {
-            // 注册中文字体
-            let mut fonts = egui::FontDefinitions::default();
-            fonts.font_data.insert(
-                "NotoSansSC".into(),
-                egui::FontData::from_static(FONT_DATA).into(),
-            );
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .insert(0, "NotoSansSC".into());
-            fonts
-                .families
-                .entry(egui::FontFamily::Monospace)
-                .or_default()
-                .push("NotoSansSC".into());
-            cc.egui_ctx.set_fonts(fonts);
-
-            Ok(Box::new(RotatorApp::default()))
-        }),
+        Box::new(|_cc| Ok(Box::new(RotatorApp::default()))),
     )
 }
